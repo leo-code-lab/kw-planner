@@ -1,5 +1,4 @@
 import csv
-import glob
 import os
 import re
 import time
@@ -71,8 +70,10 @@ def find_visible_keyword_input(page: Page):
     candidates = [
         page.locator("textarea[aria-label*='关键字'], textarea[aria-label*='关键词'], textarea[aria-label*='keyword' i]"),
         page.locator("input[aria-label*='关键字'], input[aria-label*='关键词'], input[aria-label*='keyword' i]"),
-        page.locator("textarea:visible"),
-        page.locator("input[type='text']:visible"),
+        page.locator("[contenteditable='true']"),
+        page.locator("textarea"),
+        page.locator("input[type='text']"),
+        page.locator("input:not([type='hidden']):not([type='checkbox']):not([type='radio'])"),
     ]
     for loc in candidates:
         count = loc.count()
@@ -89,29 +90,27 @@ def find_visible_keyword_input(page: Page):
 def click_discover_new_keywords(page: Page) -> None:
     if find_visible_keyword_input(page) is not None:
         return
-    patterns = [
-        "发现新关键字",
-        "发现新关键词",
-        "Discover new keywords",
-        "获取关键字提示",
-        "Get keyword ideas",
+    targets = [
+        page.get_by_text(re.compile(r"发现新关键字|发现新关键词|Discover new keywords", re.I)),
+        page.get_by_role("button", name=re.compile(r"发现新关键字|发现新关键词|Discover new keywords|获取关键字提示|Get keyword ideas", re.I)),
     ]
-    for text in patterns:
-        btn = page.get_by_role("button", name=re.compile(re.escape(text), re.I))
-        if btn.count() > 0:
-            for i in range(btn.count()):
-                el = btn.nth(i)
-                try:
-                    if el.is_visible() and el.is_enabled():
-                        el.click()
-                        page.wait_for_timeout(1200)
-                        if find_visible_keyword_input(page) is not None:
-                            return
-                except Exception:
-                    continue
+    for loc in targets:
+        count = loc.count()
+        for i in range(count):
+            el = loc.nth(i)
+            try:
+                if el.is_visible():
+                    el.scroll_into_view_if_needed()
+                    el.click(force=True)
+                    page.wait_for_timeout(1500)
+                    if find_visible_keyword_input(page) is not None:
+                        return
+            except Exception:
+                continue
 
 
 def submit_seed_keywords(page: Page, batch_keywords: list[str]) -> None:
+    page.wait_for_timeout(2000)
     click_discover_new_keywords(page)
     inp = find_visible_keyword_input(page)
     if inp is None:
@@ -120,7 +119,12 @@ def submit_seed_keywords(page: Page, batch_keywords: list[str]) -> None:
     inp.click()
     page.keyboard.press("Control+A")
     page.keyboard.press("Backspace")
-    inp.fill("\n".join(batch_keywords))
+
+    text_to_fill = "\n".join(batch_keywords)
+    try:
+        inp.fill(text_to_fill)
+    except Exception:
+        page.keyboard.type(text_to_fill, delay=20)
 
     submit_patterns = [
         "获取结果",
