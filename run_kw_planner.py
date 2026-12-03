@@ -19,10 +19,6 @@ BASE_OUTPUT_DIR = Path("./output")
 # False = 第 1 批也不暂停，全程全自动跑
 PAUSE_AFTER_SUBMIT = True
 
-# 翻页设置
-ENABLE_PAGINATION = True     # True = 启用翻页循环；False = 只抓当前第一页
-MAX_PAGES_PER_BATCH = 50     # 每批最多翻多少页，防止异常情况死循环
-
 # 节奏与等待时间（秒）
 STEP_PAUSE = 1.0             # 每次点击/输入后的常规缓冲时间
 WAIT_AFTER_SEARCH = 10       # 点击“获取结果”后基础等待时间
@@ -37,20 +33,19 @@ async () => {
         document.scrollingElement,
         ...Array.from(document.querySelectorAll('div')).filter(el => el.scrollHeight > el.clientHeight + 200)
     ];
-    for (const box of scrollContainers.slice(0, 6)) {
+    for (const box of scrollContainers.slice(0, 4)) {
         if (!box) continue;
         try {
             const maxH = box.scrollHeight;
             for (let y = 0; y <= maxH; y += 500) {
                 box.scrollTo(0, y);
-                await sleep(250);
+                await sleep(300);
             }
-            box.scrollTo(0, maxH);
-            await sleep(900);
+            await sleep(1000);
             box.scrollTo(0, 0);
         } catch (e) {}
     }
-    await sleep(600);
+    await sleep(800);
 
     const rowSelectors = ['ess-table-row', '.ess-table-row', 'div[role="row"]', 'tr'];
     let bestRows = [];
@@ -362,39 +357,15 @@ def get_first_row_snapshot(page: Page) -> str:
         return ""
 
 
-def scroll_to_bottom_for_pagination(page: Page):
-    """滚到底部，确保页面级和表格级分页控件露出来"""
-    try:
-        page.evaluate("""
-        () => {
-            window.scrollTo(0, document.body.scrollHeight);
-            for (const el of document.querySelectorAll('div')) {
-                if (el.scrollHeight > el.clientHeight + 200) {
-                    el.scrollTop = el.scrollHeight;
-                }
-            }
-        }
-        """)
-    except Exception:
-        pass
-    time.sleep(1.5)
-
-
 def click_next_page(page: Page) -> bool:
     """点击下一页，成功翻页返回 True，最后一页或无变化返回 False"""
-    if not ENABLE_PAGINATION:
-        return False
-
     before_snap = get_first_row_snapshot(page)
     try:
-        scroll_to_bottom_for_pagination(page)
+        page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+        time.sleep(1.5)
 
         next_candidates = [
-            page.locator(
-                'button[aria-label*="下一页"], button[aria-label*="Next page"], '
-                '[role="button"][aria-label*="下一页"], [role="button"][aria-label*="Next page"], '
-                '[aria-label*="下一页"], [aria-label*="Next page"]'
-            ),
+            page.locator('button[aria-label*="下一页"], button[aria-label*="Next page"], [aria-label*="下一页"], [aria-label*="Next page"]'),
             page.get_by_role("button", name=re.compile(r"下一页|Next page", re.I)),
         ]
         for loc in next_candidates:
@@ -439,27 +410,12 @@ def scrape_one_batch(page: Page, batch_idx: int, keywords: list[str]) -> list[di
         time.sleep(1.0)
 
     all_raw_rows = []
-    seen_row_sigs = set()
     page_num = 1
     while True:
         print(f"  [抓取] 正在抓取第 {page_num} 页数据（含滚动加载等待）...")
         rows = page.evaluate(EXTRACT_JS)
-        new_rows = []
-        for r in rows:
-            sig = "||".join(r)
-            if sig not in seen_row_sigs:
-                seen_row_sigs.add(sig)
-                new_rows.append(r)
-        print(f"         本页提取 {len(rows)} 条，新增 {len(new_rows)} 条记录")
-        all_raw_rows.extend(new_rows)
-
-        if not ENABLE_PAGINATION:
-            print("  [完成] 已关闭翻页（ENABLE_PAGINATION=False），仅抓取当前页。")
-            break
-
-        if page_num >= MAX_PAGES_PER_BATCH:
-            print(f"  [完成] 已达到单批最大翻页上限 ({MAX_PAGES_PER_BATCH} 页)，结束本批。")
-            break
+        print(f"         本页提取到 {len(rows)} 条记录")
+        all_raw_rows.extend(rows)
 
         if not click_next_page(page):
             print("  [完成] 已到达最后一页或未检测到翻页变化，本批次翻页结束。")
