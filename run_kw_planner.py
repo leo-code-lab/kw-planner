@@ -33,7 +33,7 @@ async () => {
         document.scrollingElement,
         ...Array.from(document.querySelectorAll('div')).filter(el => el.scrollHeight > el.clientHeight + 200)
     ];
-    for (const box of scrollContainers.slice(0, 4)) {
+    for (const box of scrollContainers.slice(0, 5)) {
         if (!box) continue;
         try {
             const maxH = box.scrollHeight;
@@ -345,12 +345,16 @@ def submit_keyword_search(page: Page):
     print("  [提示] 未找到页面内“获取结果”按钮，可在浏览器手动点击后按 Enter 继续。")
 
 
-def get_first_row_snapshot(page: Page) -> str:
+def get_table_snapshot(page: Page) -> str:
+    """获取当前表格首末行与总行数快照，减少第一行未变导致的误判"""
     try:
         return page.evaluate("""
         () => {
-            const row = document.querySelector('ess-table-row, .ess-table-row, div[role="row"], tr');
-            return row ? (row.innerText || '').replace(/\\s+/g, ' ').trim() : '';
+            const rows = Array.from(document.querySelectorAll('ess-table-row, .ess-table-row, div[role="row"], tr'))
+                .map(el => (el.innerText || '').replace(/\\s+/g, ' ').trim())
+                .filter(Boolean);
+            if (!rows.length) return '';
+            return `${rows.length}|${rows[0]}|${rows[rows.length - 1]}`;
         }
         """) or ""
     except Exception:
@@ -358,8 +362,8 @@ def get_first_row_snapshot(page: Page) -> str:
 
 
 def click_next_page(page: Page) -> bool:
-    """点击下一页，成功翻页返回 True，最后一页或无变化返回 False"""
-    before_snap = get_first_row_snapshot(page)
+    """点击下一页，只要可用按钮被点击就等待加载并继续抓取，直到按钮禁用或不存在"""
+    before_snap = get_table_snapshot(page)
     try:
         page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
         time.sleep(1.5)
@@ -382,11 +386,14 @@ def click_next_page(page: Page) -> bool:
                 btn.click(timeout=3000)
                 print(f"  [NEXT] 已点击下一页，等待 {WAIT_NEXT_PAGE} 秒加载...")
                 time.sleep(WAIT_NEXT_PAGE)
-                after_snap = get_first_row_snapshot(page)
+                after_snap = get_table_snapshot(page)
                 if after_snap and after_snap != before_snap:
-                    return True
-    except Exception:
-        pass
+                    print("  [NEXT] 检测到页面表格已更新。")
+                else:
+                    print("  [NEXT] 表格快照未明显变化，尝试继续抓取当前页。")
+                return True
+    except Exception as e:
+        print(f"  [NEXT] 翻页检测提示: {e}")
     return False
 
 
@@ -418,7 +425,7 @@ def scrape_one_batch(page: Page, batch_idx: int, keywords: list[str]) -> list[di
         all_raw_rows.extend(rows)
 
         if not click_next_page(page):
-            print("  [完成] 已到达最后一页或未检测到翻页变化，本批次翻页结束。")
+            print("  [完成] 已到达最后一页或未找到可用下一页，本批次翻页结束。")
             break
         page_num += 1
 
