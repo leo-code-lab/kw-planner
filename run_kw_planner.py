@@ -22,7 +22,7 @@ PAUSE_AFTER_SUBMIT = True
 # 节奏与等待时间（秒）
 STEP_PAUSE = 1.0             # 每次点击/输入后的常规缓冲时间
 WAIT_AFTER_SEARCH = 10       # 点击“获取结果”后基础等待时间
-WAIT_NEXT_PAGE = 18          # 点击下一页后等待渲染
+WAIT_NEXT_PAGE = 40          # 点击下一页后等待渲染
 # ====================================================================
 
 EXTRACT_JS = """
