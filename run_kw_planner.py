@@ -1,25 +1,18 @@
 import os
 import re
-import socket
-import subprocess
 import time
-from datetime import datetime
 from pathlib import Path
-
+from datetime import datetime
 import pandas as pd
-from playwright.sync_api import Page, sync_playwright
+from playwright.sync_api import sync_playwright, Page
 
 # ================= 配置区（可根据网络与机器速度微调） =================
-BASE_DIR = Path(__file__).resolve().parent
-KEYWORDS_FILE = str(BASE_DIR / "keywords.txt")
-PROFILE_DIR = BASE_DIR / "chrome_profile"
+KEYWORDS_FILE = "keywords.txt"
 BATCH_SIZE = 10  # Google Ads 每次最多支持 10 个种子关键词
-CDP_HOST = "127.0.0.1"
-CDP_PORT = 9222
-CDP_URL = f"http://{CDP_HOST}:{CDP_PORT}"
+CDP_URL = "http://127.0.0.1:9222"
 KEYWORD_PLANNER_URL = "https://ads.google.com/aw/keywordplanner/home"
 
-BASE_OUTPUT_DIR = BASE_DIR / "output"
+BASE_OUTPUT_DIR = Path("./output")
 
 # 手动调整开关：
 # True = 仅第 1 批提交查询后暂停一次，等你调好地区/语言/时间/每页行数，按 Enter 后全自动跑完所有批次
@@ -30,14 +23,6 @@ PAUSE_AFTER_SUBMIT = True
 STEP_PAUSE = 1.0             # 每次点击/输入后的常规缓冲时间
 WAIT_AFTER_SEARCH = 10       # 点击“获取结果”后基础等待时间
 WAIT_NEXT_PAGE = 18          # 点击下一页后等待渲染
-
-CHROMIUM_ARGS = [
-    "--no-sandbox",
-    "--disable-dev-shm-usage",
-    "--disable-blink-features=AutomationControlled",
-    "--no-first-run",
-    "--no-default-browser-check",
-]
 # ====================================================================
 
 EXTRACT_JS = """
@@ -49,17 +34,18 @@ async () => {
         ...Array.from(document.querySelectorAll('div')).filter(el => el.scrollHeight > el.clientHeight + 200)
     ];
     for (const box of scrollContainers.slice(0, 4)) {
+        if (!box) continue;
         try {
             const maxH = box.scrollHeight;
             for (let y = 0; y <= maxH; y += 500) {
                 box.scrollTo(0, y);
-                await sleep(350);
+                await sleep(300);
             }
-            await sleep(1200);
+            await sleep(1000);
             box.scrollTo(0, 0);
         } catch (e) {}
     }
-    await sleep(1000);
+    await sleep(800);
 
     const rowSelectors = ['ess-table-row', '.ess-table-row', 'div[role="row"]', 'tr'];
     let bestRows = [];
@@ -67,7 +53,10 @@ async () => {
         const candidates = Array.from(document.querySelectorAll(sel)).filter(el => {
             const txt = (el.innerText || '').trim();
             const cellCount = el.querySelectorAll('[role="gridcell"], [role="cell"], td, .ess-cell, .particle-table-cell').length;
-            return txt.length > 0 && !txt.includes('平均每月搜索量') && !txt.includes('Avg. monthly searches') && cellCount >= 3;
+            return txt.length > 0
+                && !txt.includes('平均每月搜索量')
+                && !txt.includes('Avg. monthly searches')
+                && cellCount >= 2;
         });
         if (candidates.length > bestRows.length) {
             bestRows = candidates;
@@ -81,13 +70,13 @@ async () => {
         let cells = Array.from(row.querySelectorAll('[role="gridcell"], [role="cell"], td, .ess-cell, .particle-table-cell'))
             .map(c => (c.innerText || '').replace(/\\s+/g, ' ').trim());
 
-        if (cells.length > 0 && cells[0] === '') {
+        while (cells.length > 0 && cells[0] === '') {
             cells.shift();
         }
-        if (cells.length < 4) {
+        if (cells.length < 2) {
             cells = (row.innerText || '').split('\\n').map(s => s.trim()).filter(Boolean);
         }
-        if (cells.length < 4) continue;
+        if (cells.length < 2) continue;
 
         const kw = cells[0];
         if (!kw || ['关键字', '关键字提示', 'Keyword', 'Keyword ideas'].includes(kw)) continue;
@@ -101,54 +90,6 @@ async () => {
     return results;
 }
 """
-
-
-def is_port_open(host: str, port: int) -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.settimeout(0.5)
-        return s.connect_ex((host, port)) == 0
-
-
-def find_chromium_executable() -> str:
-    browsers_root = Path(os.environ.get("PLAYWRIGHT_BROWSERS_PATH", Path.home() / ".cache" / "ms-playwright"))
-    candidates = sorted(browsers_root.glob("chromium-*/chrome-linux64/chrome"), reverse=True)
-    for exe in candidates:
-        if exe.is_file() and os.access(exe, os.X_OK):
-            return str(exe)
-    raise FileNotFoundError(f"未在 {browsers_root} 找到可用的 Chromium 可执行文件")
-
-
-def ensure_cdp_browser_running() -> subprocess.Popen | None:
-    if is_port_open(CDP_HOST, CDP_PORT):
-        return None
-
-    PROFILE_DIR.mkdir(parents=True, exist_ok=True)
-    exe_path = find_chromium_executable()
-    cmd = [
-        exe_path,
-        f"--remote-debugging-port={CDP_PORT}",
-        f"--user-data-dir={PROFILE_DIR}",
-        "--window-size=1366,860",
-        *CHROMIUM_ARGS,
-        KEYWORD_PLANNER_URL,
-    ]
-    env = os.environ.copy()
-    env.setdefault("DISPLAY", ":12")
-    proc = subprocess.Popen(
-        cmd,
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
-
-    for _ in range(30):
-        if is_port_open(CDP_HOST, CDP_PORT):
-            time.sleep(1.5)
-            return proc
-        time.sleep(0.5)
-
-    raise RuntimeError(f"启动浏览器并监听 {CDP_URL} 超时，请检查 DISPLAY={env.get('DISPLAY')} 与桌面环境。")
 
 
 def load_batches(filepath: str, batch_size: int) -> list[list[str]]:
@@ -171,10 +112,9 @@ def safe_goto(page: Page, url: str):
 
 def attach_existing_page(p) -> Page:
     """接管已开启 --remote-debugging-port=9222 的当前浏览器"""
-    ensure_cdp_browser_running()
     browser = p.chromium.connect_over_cdp(CDP_URL)
     if not browser.contexts:
-        raise RuntimeError("未检测到浏览器上下文，请确认 Chrome 已通过带 --remote-debugging-port=9222 的参数启动。")
+        raise RuntimeError("未检测到浏览器上下文，请确认浏览器已带 --remote-debugging-port=9222 启动。")
     context = browser.contexts[0]
 
     target_page = None
@@ -203,7 +143,14 @@ def find_visible_keyword_input(page: Page):
         'input[aria-label*="输入的搜索内容"]',
         'input[placeholder*="Add another keyword"]',
         'input[aria-label*="关键字"]',
-        'input[aria-label*="Keyword"]',
+        'input[aria-label*="关键词"]',
+        'input[aria-label*="Keyword" i]',
+        'textarea[aria-label*="关键字"]',
+        'textarea[aria-label*="关键词"]',
+        'textarea[aria-label*="Keyword" i]',
+        'textarea:visible',
+        'input[type="text"]:visible',
+        '[contenteditable="true"]:visible',
     ]
     for sel in selectors:
         loc = page.locator(sel)
@@ -216,8 +163,8 @@ def find_visible_keyword_input(page: Page):
                 box = item.bounding_box()
                 if not box or box["y"] < 80:
                     continue
-                aria = item.get_attribute("aria-label") or ""
-                if "网站网址" in aria:
+                aria = (item.get_attribute("aria-label") or "") + " " + (item.get_attribute("placeholder") or "")
+                if any(k in aria for k in ["网站网址", "网址", "Website", "URL", "搜索广告系列"]):
                     continue
                 return item
         except Exception:
@@ -225,8 +172,38 @@ def find_visible_keyword_input(page: Page):
     return None
 
 
+def click_discover_entry_if_needed(page: Page):
+    """若处于关键字规划工具主页，点击“发现新关键字”进入输入视图"""
+    if find_visible_keyword_input(page) is not None:
+        return
+
+    entry_patterns = [
+        re.compile(r"发现新关键字|发现新关键词|Discover new keywords", re.I),
+    ]
+    for pat in entry_patterns:
+        loc = page.get_by_text(pat, exact=False)
+        try:
+            cnt = loc.count()
+            for i in range(cnt):
+                el = loc.nth(i)
+                if not el.is_visible(timeout=600):
+                    continue
+                box = el.bounding_box()
+                if not box or box["y"] < 80:
+                    continue
+                el.scroll_into_view_if_needed(timeout=2000)
+                el.click(timeout=3000)
+                time.sleep(STEP_PAUSE)
+                if find_visible_keyword_input(page) is not None:
+                    return
+        except Exception:
+            continue
+
+
 def open_keyword_editor(page: Page):
-    """点击结果页/初始页中的关键词框容器，把隐藏的 input 展开出来"""
+    """点击结果页/输入页中的关键词框容器，把隐藏的 input 展开出来"""
+    click_discover_entry_if_needed(page)
+
     try:
         page.evaluate("window.scrollTo(0, 0)")
     except Exception:
@@ -243,11 +220,14 @@ def open_keyword_editor(page: Page):
         for (const el of candidates) {
             const r = el.getBoundingClientRect();
             const st = window.getComputedStyle(el);
-            if (r.width < 150 || r.height < 26 || r.height > 150 || r.x < 200 || r.y < 100 || r.y > 420) continue;
+            if (r.width < 150 || r.height < 26 || r.height > 220 || r.x < 180 || r.y < 80 || r.y > 460) continue;
             if (st.visibility === 'hidden' || st.display === 'none') continue;
             const cls = String(el.className || '');
             const txt = (el.innerText || '').trim();
-            const isQueryBox = cls.includes('query') || txt.includes('再添加一个关键字') || txt.includes('输入与您的业务最相关的产品或服务');
+            const isQueryBox = cls.includes('query')
+                || txt.includes('再添加一个关键字')
+                || txt.includes('输入与您的业务最相关的产品或服务')
+                || txt.includes('Add another keyword');
             if (!isQueryBox) continue;
             const area = r.width * r.height;
             if (!best || area < best.area) {
@@ -263,7 +243,7 @@ def open_keyword_editor(page: Page):
 
 
 def clear_all_chips_and_input(page: Page):
-    """通过点击每个关键词标签的 delete-button / aria-label='删除' 彻底清空上一批词"""
+    """通过点击每个关键词标签的删除按钮并清空输入框，清理上一批词"""
     open_keyword_editor(page)
 
     for _ in range(30):
@@ -276,7 +256,7 @@ def clear_all_chips_and_input(page: Page):
                 if not btn.is_visible(timeout=300):
                     continue
                 b = btn.bounding_box()
-                if b and b["y"] >= 100 and b["y"] <= 460:
+                if b and b["y"] >= 80 and b["y"] <= 500:
                     btn.click(timeout=1500)
                     time.sleep(0.15)
                     clicked_one = True
@@ -339,10 +319,10 @@ def fill_batch_keywords_one_by_one(page: Page, keywords: list[str], is_first_bat
 def submit_keyword_search(page: Page):
     """点击页面内“获取结果”按钮"""
     btn_candidates = [
-        page.get_by_role("button", name=re.compile(r"获取结果|Get results", re.I)),
+        page.get_by_role("button", name=re.compile(r"获取结果|查看结果|Get results", re.I)),
         page.locator(
-            'button:has-text("获取结果"), button:has-text("Get results"), '
-            '[role="button"]:has-text("获取结果"), [role="button"]:has-text("Get results")'
+            'button:has-text("获取结果"), button:has-text("查看结果"), button:has-text("Get results"), '
+            '[role="button"]:has-text("获取结果"), [role="button"]:has-text("查看结果"), [role="button"]:has-text("Get results")'
         ),
     ]
 
@@ -365,23 +345,46 @@ def submit_keyword_search(page: Page):
     print("  [提示] 未找到页面内“获取结果”按钮，可在浏览器手动点击后按 Enter 继续。")
 
 
+def get_first_row_snapshot(page: Page) -> str:
+    try:
+        return page.evaluate("""
+        () => {
+            const row = document.querySelector('ess-table-row, .ess-table-row, div[role="row"], tr');
+            return row ? (row.innerText || '').replace(/\\s+/g, ' ').trim() : '';
+        }
+        """) or ""
+    except Exception:
+        return ""
+
+
 def click_next_page(page: Page) -> bool:
-    """点击下一页，成功返回 True，最后一页返回 False"""
+    """点击下一页，成功翻页返回 True，最后一页或无变化返回 False"""
+    before_snap = get_first_row_snapshot(page)
     try:
         page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
         time.sleep(1.5)
-        next_btn = page.locator(
-            'button[aria-label*="下一页"], button[aria-label*="Next page"], [aria-label*="下一页"]'
-        ).first
-        if next_btn.is_visible(timeout=2000):
-            disabled = next_btn.get_attribute("disabled")
-            aria_disabled = next_btn.get_attribute("aria-disabled")
-            if disabled is not None or aria_disabled == "true":
-                return False
-            next_btn.click(timeout=3000)
-            print(f"  [NEXT] 已点击下一页，等待 {WAIT_NEXT_PAGE} 秒加载...")
-            time.sleep(WAIT_NEXT_PAGE)
-            return True
+
+        next_candidates = [
+            page.locator('button[aria-label*="下一页"], button[aria-label*="Next page"], [aria-label*="下一页"], [aria-label*="Next page"]'),
+            page.get_by_role("button", name=re.compile(r"下一页|Next page", re.I)),
+        ]
+        for loc in next_candidates:
+            cnt = loc.count()
+            for i in range(cnt):
+                btn = loc.nth(i)
+                if not btn.is_visible(timeout=1000):
+                    continue
+                disabled = btn.get_attribute("disabled")
+                aria_disabled = btn.get_attribute("aria-disabled")
+                if disabled is not None or aria_disabled == "true":
+                    continue
+                btn.scroll_into_view_if_needed(timeout=2000)
+                btn.click(timeout=3000)
+                print(f"  [NEXT] 已点击下一页，等待 {WAIT_NEXT_PAGE} 秒加载...")
+                time.sleep(WAIT_NEXT_PAGE)
+                after_snap = get_first_row_snapshot(page)
+                if after_snap and after_snap != before_snap:
+                    return True
     except Exception:
         pass
     return False
@@ -393,14 +396,6 @@ def scrape_one_batch(page: Page, batch_idx: int, keywords: list[str]) -> list[di
 
     if "keywordplanner" not in (page.url or ""):
         safe_goto(page, KEYWORD_PLANNER_URL)
-
-    discover_card = page.get_by_text("发现新关键字", exact=False).first
-    try:
-        if discover_card.is_visible(timeout=1500):
-            discover_card.click()
-            time.sleep(STEP_PAUSE)
-    except Exception:
-        pass
 
     fill_batch_keywords_one_by_one(page, keywords, is_first_batch=(batch_idx == 1))
 
@@ -423,7 +418,7 @@ def scrape_one_batch(page: Page, batch_idx: int, keywords: list[str]) -> list[di
         all_raw_rows.extend(rows)
 
         if not click_next_page(page):
-            print("  [完成] 已到达最后一页，本批次翻页结束。")
+            print("  [完成] 已到达最后一页或未检测到翻页变化，本批次翻页结束。")
             break
         page_num += 1
 
@@ -435,8 +430,11 @@ def scrape_one_batch(page: Page, batch_idx: int, keywords: list[str]) -> list[di
     seed_label = " | ".join(keywords)
     for r in all_raw_rows:
         item = {"批次": batch_idx, "种子词组": seed_label}
-        for i, col_name in enumerate(base_cols):
-            item[col_name] = r[i] if i < len(r) else ""
+        for i, val in enumerate(r):
+            col_name = base_cols[i] if i < len(base_cols) else f"扩展列_{i + 1}"
+            item[col_name] = val
+        for col_name in base_cols:
+            item.setdefault(col_name, "")
         records.append(item)
 
     return records
@@ -460,16 +458,32 @@ def merge_run_batches(batch_dir: Path, run_dir: Path, run_tag: str):
         print("[警告] 本次运行没有生成任何批次 CSV 文件，跳过合并。")
         return
 
-    df_list = [pd.read_csv(f, dtype=str) for f in csv_files]
+    df_list = []
+    for f in csv_files:
+        try:
+            df = pd.read_csv(f, dtype=str)
+            if not df.empty:
+                df_list.append(df)
+        except Exception as e:
+            print(f"[警告] 读取 {f.name} 失败: {e}")
+
+    if not df_list:
+        print("[警告] 各批次 CSV 均无有效数据，跳过合并。")
+        return
+
     merged = pd.concat(df_list, ignore_index=True)
 
+    dedup_col = "关键字" if "关键字" in merged.columns else merged.columns[0]
     before_count = len(merged)
-    merged.drop_duplicates(subset=["关键字"], keep="first", inplace=True)
+    merged = merged[merged[dedup_col].notna() & (merged[dedup_col].str.strip() != "")]
+    merged.drop_duplicates(subset=[dedup_col], keep="first", inplace=True)
     after_count = len(merged)
 
-    merged["_搜索量数值"] = merged["平均每月搜索量"].apply(parse_search_volume)
-    merged.sort_values(by="_搜索量数值", ascending=False, inplace=True)
-    merged.drop(columns=["_搜索量数值"], inplace=True)
+    vol_col = "平均每月搜索量" if "平均每月搜索量" in merged.columns else None
+    if vol_col:
+        merged["_搜索量数值"] = merged[vol_col].apply(parse_search_volume)
+        merged.sort_values(by="_搜索量数值", ascending=False, inplace=True)
+        merged.drop(columns=["_搜索量数值"], inplace=True)
 
     out_csv = run_dir / f"All_Keywords_Merged_{run_tag}.csv"
     out_xlsx = run_dir / f"All_Keywords_Merged_{run_tag}.xlsx"
@@ -499,7 +513,7 @@ def main():
 
     with sync_playwright() as p:
         page = attach_existing_page(p)
-        print("[OK] 已接管浏览器，开始执行...")
+        print("[OK] 已接管当前打开的浏览器，开始执行...")
 
         for idx, batch_words in enumerate(batches, start=1):
             batch_file = batch_dir / f"batch_{idx:03d}.csv"
